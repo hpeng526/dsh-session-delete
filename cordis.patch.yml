@@ -1,0 +1,6 @@
+# Bundle patch for dsh-session-delete. Applied on top of the web-app layer;
+# the entry name is the npm package name so `dsh plugin add link:<dir>` and a
+# published package share one id.
+- insert:
+    - id: session-delete
+      name: 'dsh-session-delete'

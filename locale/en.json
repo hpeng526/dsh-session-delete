@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session delete",
+    "description": "Adds a Delete session action to the sidebar session menu and cleans up every archived session at once; after confirmation the session log, projection cache and search indexes are permanently removed."
+  }
+}
