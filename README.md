@@ -41,11 +41,29 @@ DeepSeek Harness（DSH）Web 插件：在侧边栏提供**永久删除会话**�
 
 ## 安装
 
+### 从 GitHub 安装（推荐）
+
+在 Web GUI 侧边栏「插件」页直接输入：
+
+    github:hpeng526/dsh-session-delete
+
+或命令行（`<profile>` 换成你的 profile 名，如 `web` / `desktop`）：
+
+```bash
+dsh plugin --profile <profile> add github:hpeng526/dsh-session-delete
+```
+
+也接受完整 git 地址：`git@github.com:hpeng526/dsh-session-delete.git`（SSH，私有仓库需本机有对应 key）或 `https://github.com/hpeng526/dsh-session-delete`；在任意 spec 后加 `#分支/标签/commit` 可固定版本。git 方式安装的是克隆副本，上游更新后需重新安装。
+
+### 从本地目录安装（开发调试）
+
 在 Web GUI 中：**Plugins → Add plugin**，选择本目录（dsh-session-delete/）；或命令行：
 
 ```bash
-dsh plugin --profile web add link:/absolute/path/to/dsh-session-delete
+dsh plugin --profile <profile> add link:/absolute/path/to/dsh-session-delete
 ```
+
+本地目录以软链接方式安装，改完代码重启 DSH 即生效，适合开发。
 
 安装后重启 DSH 生效。
 
