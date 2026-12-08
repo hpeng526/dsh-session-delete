@@ -384,8 +384,16 @@ async function assertNoActivity(ctx, sessionId) {
   }
 }
 
-/** Detach the session from every workspace entity and clear archive/pin flags. */
-async function detachWorkspaceBookkeeping(ctx, sessionId) {
+/**
+ * Detach the session from every workspace entity and clear archive/pin flags.
+ *
+ * Exported so the bulk sweep can prune a stale archive record whose stored
+ * artifact has already vanished: `deleteSession` refuses such a session
+ * (`session/not-found`) before reaching this step, which would otherwise
+ * leave the archive flag set forever and make every cleanup retry fail.
+ * Never throws; each registry call is best-effort and logged.
+ */
+export async function detachWorkspaceBookkeeping(ctx, sessionId) {
   const registry = optionalService(ctx, 'workspaceRegistry');
   if (registry === undefined) return;
 
