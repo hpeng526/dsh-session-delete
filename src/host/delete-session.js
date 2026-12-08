@@ -119,11 +119,56 @@ export async function deleteSession(ctx, sessionId, internals = {}) {
     });
   }
 
-  const snapshot = await statStoredSession(ctx, persistence, sessionId);
+  let snapshot;
+  try {
+    snapshot = await statStoredSession(ctx, persistence, sessionId);
+  } catch (error) {
+    if (error instanceof SessionDeleteError && error.code === 'session/not-found') {
+      // The stored record is already gone. The id may still linger in
+      // workspace bookkeeping or derived caches (a ghost archive entry that
+      // used to make every single/bulk retry fail with "session no longer
+      // exists"). Prune those remnants idempotently and report success.
+      return await pruneMissingSession(ctx, persistence, sessionId, internals);
+    }
+    throw error;
+  }
+
   const cwd = storedCwd(snapshot, sessionId);
   const root = sessionsRoot(persistence, sessionId);
   const directory = await locateSessionDirectory(ctx, root, cwd, sessionId);
+  return await purgeLocatedSession(ctx, sessionId, root, directory, internals, false);
+}
 
+/**
+ * Idempotent purge for a session whose persistence record no longer exists.
+ *
+ * The stat miss is authoritative for the log record, but the directory scan
+ * still runs so a half-removed tree (missing header/log while other files
+ * remain) is removed as well. The same live-agent and activity guards apply,
+ * then workspace bookkeeping and derived artifacts are pruned. Returns the
+ * normal success shape plus `pruned: true`; both the single-delete route and
+ * the archived sweep therefore treat a ghost entry as handled instead of a
+ * permanent failure.
+ */
+async function pruneMissingSession(ctx, persistence, sessionId, internals) {
+  logInfo(ctx, `session-delete: session "${sessionId}" has no stored record; pruning residual bookkeeping and derived artifacts`);
+  let root;
+  try {
+    root = sessionsRoot(persistence, sessionId);
+  } catch (error) {
+    logWarn(ctx, `session-delete: cannot resolve the sessions root for ghost session "${sessionId}": ${messageOf(error)}`);
+  }
+  const directory = root === undefined ? undefined : await locateSessionDirectory(ctx, root, undefined, sessionId);
+  return await purgeLocatedSession(ctx, sessionId, root, directory, internals, true);
+}
+
+/**
+ * Shared destructive tail of a deletion: live guards, workspace detach,
+ * directory removal, derived-artifact cleanup and the removed event.
+ *
+ * @param {boolean} pruned - true when the stored record was already absent.
+ */
+async function purgeLocatedSession(ctx, sessionId, root, directory, internals, pruned) {
   const live = readLiveServices(ctx, sessionId);
   const agentRunning = live.agent !== undefined && live.agent !== null && agentStatus(live.agent) === 'running';
   if (live.session !== undefined && live.session !== null) {
@@ -140,20 +185,29 @@ export async function deleteSession(ctx, sessionId, internals = {}) {
   await detachWorkspaceBookkeeping(ctx, sessionId);
 
   const remove = typeof internals.rm === 'function' ? internals.rm : removePath;
-  try {
-    await remove(directory, { recursive: true, force: true });
-  } catch (error) {
-    throw new SessionDeleteError('delete/failed', `cannot remove session "${sessionId}" from disk: ${messageOf(error)}`, {
-      details: { sessionId },
-      cause: error,
-    });
+  if (directory !== undefined) {
+    try {
+      await remove(directory, { recursive: true, force: true });
+    } catch (error) {
+      throw new SessionDeleteError('delete/failed', `cannot remove session "${sessionId}" from disk: ${messageOf(error)}`, {
+        details: { sessionId },
+        cause: error,
+      });
+    }
   }
 
-  await removeDerivedArtifacts(ctx, root, sessionId, remove);
+  if (root !== undefined) {
+    await removeDerivedArtifacts(ctx, root, sessionId, remove);
+  }
 
   emitRemoved(ctx, sessionId);
-  logInfo(ctx, `session-delete: deleted session "${sessionId}"`);
-  return { sessionId };
+  logInfo(
+    ctx,
+    pruned
+      ? `session-delete: pruned ghost session "${sessionId}" (stored record already absent)`
+      : `session-delete: deleted session "${sessionId}"`,
+  );
+  return pruned ? { sessionId, pruned: true } : { sessionId };
 }
 
 /** Read `sessionPersistence.stat(id)`, mapping not-found to the stable code. */
@@ -387,28 +441,28 @@ async function assertNoActivity(ctx, sessionId) {
 /**
  * Detach the session from every workspace entity and clear archive/pin flags.
  *
- * Exported so the bulk sweep can prune a stale archive record whose stored
- * artifact has already vanished: `deleteSession` refuses such a session
- * (`session/not-found`) before reaching this step, which would otherwise
- * leave the archive flag set forever and make every cleanup retry fail.
- * Never throws; each registry call is best-effort and logged.
+ * Never throws; each registry call is best-effort and logged. Works for both
+ * live sessions and ghost entries whose stored record is gone: the real
+ * `WorkspaceRegistry.list()` returns the entity array directly (a `{ items }`
+ * projection is tolerated), and each entity's `detachSession` is idempotent.
+ * Detaching is attempted for every entity because the entity `sessionIds`
+ * getter is filtered by the canonical-cwd header index, which hides a ghost
+ * id even though its raw accounting slot still lists it.
  */
 export async function detachWorkspaceBookkeeping(ctx, sessionId) {
   const registry = optionalService(ctx, 'workspaceRegistry');
   if (registry === undefined) return;
 
-  let snapshot;
+  let listed;
   try {
-    snapshot = typeof registry.list === 'function' ? await registry.list() : undefined;
+    listed = typeof registry.list === 'function' ? await registry.list() : undefined;
   } catch (error) {
     logWarn(ctx, `session-delete: cannot list workspace entities for session "${sessionId}": ${messageOf(error)}`);
     return;
   }
-  const items = Array.isArray(snapshot?.items) ? snapshot.items : [];
+  const items = Array.isArray(listed) ? listed : Array.isArray(listed?.items) ? listed.items : [];
   for (const entity of items) {
-    const sessionIds = Array.isArray(entity?.sessionIds) ? entity.sessionIds : [];
-    if (!sessionIds.includes(sessionId)) continue;
-    if (typeof entity.detachSession !== 'function') continue;
+    if (typeof entity?.detachSession !== 'function') continue;
     try {
       await entity.detachSession(sessionId);
     } catch (error) {

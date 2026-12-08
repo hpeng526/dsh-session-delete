@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-delete",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Permanently delete sessions from the DeepSeek Harness Web sidebar, and clean up every archived session at once: stop each session's agent, detach workspace bookkeeping, remove stored logs, projection cache and search indexes.",
   "private": true,
   "type": "module",
